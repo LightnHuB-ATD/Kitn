@@ -4189,20 +4189,26 @@ end
 	ADMIN CONFIG  (ModuleScript, nama: AdminConfig)
 	Lokasi: ServerStorage &gt; Admin &gt; AdminConfig
 
-	Siapa yang boleh memakai DEV PANEL (tombol Dev di bawah SETTINGS: tab PLANT / ANIMAL / WEATHER / MORE). Pemeriksaan dilakukan di SERVER,
-	jadi pemain biasa tidak bisa memakainya walau tombolnya dimunculkan lewat exploit.
-	Isi salah satu atau dua-duanya (huruf besar/kecil username tidak berpengaruh).
+	Siapa yang boleh memakai DEV PANEL (tombol Dev di bawah SETTINGS: tab PLANT / ANIMAL / WEATHER / MORE). Pemeriksaan dilakukan di SERVER
+	(AdminService.isAdmin, dipanggil ulang di SETIAP permintaan), jadi pemain biasa tidak bisa memakainya walau tombolnya dimunculkan lewat exploit.
+
+	V235 - VERIFIKASI KETAT: seseorang baru dianggap admin kalau USERNAME dan USERID-nya cocok SEKALIGUS dengan SATU entri yang sama di AdminConfig.Admins.
+	  - hanya username cocok (misalnya orang lain memakai nama yang sudah dilepas pemilik lama) -&gt; DITOLAK
+	  - hanya UserId cocok (misalnya admin mengganti username tanpa memperbarui config) -&gt; DITOLAK
+	  - Username dibandingkan tanpa peduli huruf besar / kecil; UserId harus bilangan bulat &gt; 0 (UserId 0 / tamu selalu ditolak)
+	  - entri yang formatnya salah diabaikan dan dicatat di Output (warn), tidak pernah membuat orang jadi admin
+	  - daftar lama AdminConfig.Usernames / AdminConfig.UserIds TIDAK dipakai lagi (kalau masih ada, muncul peringatan di Output)
+	Menambah admin: tambahkan satu baris { Username = "NamaRoblox", UserId = 123456789 } di bawah. Cari UserId dari halaman profil: roblox.com/users/&lt;ANGKA&gt;/profile.
+	Kalau admin mengganti username Roblox-nya, perbarui entrinya di sini (sengaja: perubahan nama harus disetujui pemilik game).
 ]]
 
 local AdminConfig = {}
 
--- username Roblox yang diizinkan, contoh: { "NamaKamu", "TemanKamu" }
-AdminConfig.Usernames = {
-	-- "UsernameKamu",
+-- daftar admin: KEDUANYA (Username dan UserId) harus cocok dengan akun yang sedang bermain
+AdminConfig.Admins = {
+	{ Username = "F_xyz0", UserId = 7301098285 },
+	-- { Username = "AdminKedua", UserId = 0 }, -- contoh: ganti dengan akun asli lalu hapus tanda komentar
 }
-
--- UserId yang diizinkan (lebih aman daripada username karena username bisa diganti), contoh: { 123456789 }
-AdminConfig.UserIds = {}
 
 -- Studio: true = siapa pun yang memainkan di Roblox Studio (bukan server asli) otomatis admin. Matikan kalau tidak perlu.
 AdminConfig.AllowInStudio = false
@@ -4277,16 +4283,40 @@ local AdminService = {}
 local islands = {} -- [player] = EnemyService milik pulau pemain itu
 local lastCall = {}
 
+-- V235: daftar admin dibangun SEKALI dari AdminConfig.Admins; tiap entri wajib punya Username (teks) DAN UserId (bilangan bulat &gt; 0)
+local function buildAdminList()
+	local list = {}
+	for i, a in ipairs(AdminConfig.Admins or {}) do
+		local name, id = type(a) == "table" and a.Username or nil, type(a) == "table" and a.UserId or nil
+		if type(name) == "string" and name ~= "" and type(id) == "number" and id &gt; 0 and id == math.floor(id) then
+			table.insert(list, { name = string.lower(name), id = id })
+		else
+			warn(string.format("[AdminService] AdminConfig.Admins[%d] diabaikan: harus { Username = \"teks\", UserId = bilangan bulat &gt; 0 }", i))
+		end
+	end
+	if AdminConfig.Usernames ~= nil or AdminConfig.UserIds ~= nil then
+		warn("[AdminService] AdminConfig.Usernames / UserIds sudah TIDAK dipakai (V235). Pindahkan ke AdminConfig.Admins = { { Username = ..., UserId = ... } }")
+	end
+	return list
+end
+local adminList = buildAdminList()
+local warnedDenied = {} -- [player] = true: catat percobaan tanpa izin sekali saja per pemain (anti spam Output)
+
+-- ADMIN hanya kalau Username DAN UserId cocok dengan satu entri yang sama. Dipanggil di server tiap permintaan.
 local function isAdmin(player)
+	if typeof(player) ~= "Instance" or not player:IsA("Player") then
+		return false
+	end
 	if AdminConfig.AllowInStudio and RunService:IsStudio() then
 		return true
 	end
-	if table.find(AdminConfig.UserIds or {}, player.UserId) then
-		return true
+	local id = player.UserId
+	if type(id) ~= "number" or id &lt;= 0 then
+		return false -- tamu / UserId 0 tidak pernah admin
 	end
 	local name = string.lower(player.Name)
-	for _, u in ipairs(AdminConfig.Usernames or {}) do
-		if string.lower(tostring(u)) == name then
+	for _, a in ipairs(adminList) do
+		if a.id == id and a.name == name then
 			return true
 		end
 	end
@@ -4483,7 +4513,10 @@ end
 
 events.OnServerEvent:Connect(function(player, action, a, b, c, d, e)
 	if not isAdmin(player) then
-		warn("[AdminService] " .. player.Name .. " mencoba memakai admin tanpa izin")
+		if not warnedDenied[player] then
+			warnedDenied[player] = true
+			warn(string.format("[AdminService] %s (UserId %d) mencoba memakai admin tanpa izin", player.Name, player.UserId))
+		end
 		return
 	end
 	local now = os.clock()
@@ -4757,6 +4790,7 @@ end
 Players.PlayerRemoving:Connect(function(p)
 	islands[p] = nil
 	lastCall[p] = nil
+	warnedDenied[p] = nil
 end)
 
 return AdminService
